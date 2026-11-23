@@ -10,7 +10,7 @@
     [4,3,4], [3,4,3], [3,3,4], [4,3,3], [3,3,3], [4,4,2], [4,2,4], [4,4,3], [3,4,4], [5,2,3], [4,3,2], [3,4,2]
   ],
   "BASIC_CHORDS": [0,1,3,4,5,10,11],
-  "MODES": ["Ionian","Dorian","Phrygian","Lydian","Mixolydian","Aeolian","Loerian"],
+  "MODES": ["Ionian","Dorian","Phrygian","Lydian","Mixolydian","Aeolian","Locrian"],
   "MODES_DESC": [
     "Ionian (W,W,H,W,W,W,H)",
     "Dorian (W,H,W,W,W,H,W)",
@@ -18,7 +18,7 @@
     "Lydian (W,W,W,H,W,W,H)",
     "Mixolydian (W,W,H,W,W,H,W)",
     "Aeolian (W,H,W,W,H,W,W)",
-    "Loerian (H,W,W,H,W,W,W)"
+    "Locrian (H,W,W,H,W,W,W)"
   ],
   "MODES_MIDI": [
     [2,2,1,2,2,2,1], [2,1,2,2,2,1,2], [1,2,2,2,1,2,2], [2,2,2,1,2,2,1], [2,2,1,2,2,1,2], [2,1,2,2,1,2,2], [1,2,2,1,2,2,2]
