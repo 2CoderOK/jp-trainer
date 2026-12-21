@@ -14,6 +14,9 @@ def isolated_settings_file(tmp_path, monkeypatch):
     """Redirect _SETTINGS_FILE to a temp dir so tests never touch the real file."""
     fake_path = tmp_path / "jptrainer.json"
     monkeypatch.setattr(_settings_mod, "_SETTINGS_FILE", fake_path)
+    monkeypatch.setattr(
+        _settings_mod, "_LEGACY_SETTINGS_FILE", tmp_path / "old" / "jptrainer.json"
+    )
     return fake_path
 
 
@@ -137,9 +140,45 @@ class TestSaveSettings:
         assert loaded.polyphony == 16
         assert loaded.sustain is True
 
-    def test_write_error_does_not_raise(self, monkeypatch):
+    def test_write_error_does_not_raise(self, monkeypatch, tmp_path):
         """save_settings must log the error, not propagate it."""
-        monkeypatch.setattr(
-            _settings_mod, "_SETTINGS_FILE", Path("/nonexistent_dir_xyz/settings.json")
-        )
+        blocker = tmp_path / "not_a_dir"
+        blocker.write_text("x", encoding="utf-8")  # a file where the folder should be
+        monkeypatch.setattr(_settings_mod, "_SETTINGS_FILE", blocker / "settings.json")
         save_settings(AppSettings())  # should not raise
+
+    def test_creates_missing_folder(self, monkeypatch, tmp_path):
+        target = tmp_path / "new_dir" / "jptrainer.json"
+        monkeypatch.setattr(_settings_mod, "_SETTINGS_FILE", target)
+        save_settings(AppSettings(octaves=6))
+        assert json.loads(target.read_text(encoding="utf-8"))["octaves"] == 6
+
+
+class TestAppState:
+    def test_defaults(self):
+        s = AppSettings()
+        assert s.launch_count == 0
+        assert s.jpl_tip_shown is False
+
+    def test_round_trip(self):
+        save_settings(AppSettings(launch_count=7, jpl_tip_shown=True))
+        loaded = load_settings()
+        assert loaded.launch_count == 7
+        assert loaded.jpl_tip_shown is True
+
+
+class TestLegacyMove:
+    def test_old_file_is_read_and_moved(self, isolated_settings_file):
+        old = _settings_mod._LEGACY_SETTINGS_FILE
+        old.parent.mkdir(parents=True)
+        old.write_text(json.dumps({"octaves": 3, "launch_count": 9}), encoding="utf-8")
+        loaded = load_settings()
+        assert loaded.octaves == 3 and loaded.launch_count == 9
+        assert json.loads(isolated_settings_file.read_text(encoding="utf-8"))["octaves"] == 3
+
+    def test_new_file_wins_over_old(self, isolated_settings_file):
+        old = _settings_mod._LEGACY_SETTINGS_FILE
+        old.parent.mkdir(parents=True)
+        old.write_text(json.dumps({"octaves": 3}), encoding="utf-8")
+        isolated_settings_file.write_text(json.dumps({"octaves": 5}), encoding="utf-8")
+        assert load_settings().octaves == 5

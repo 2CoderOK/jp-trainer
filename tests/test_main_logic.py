@@ -115,3 +115,31 @@ class TestGeneratePath:
         p0 = _generate_path(TheoryItem(type="Chord", scale_id=0, id=0))
         p1 = _generate_path(TheoryItem(type="Chord", scale_id=1, id=0))
         assert p0 != p1
+
+
+# ── should_show_jpl_tip ───────────────────────────────────────────────────────
+
+
+class TestShouldShowJplTip:
+    def test_not_before_enough_launches(self):
+        s = AppSettings(launch_count=main_mod.TIP_AFTER_LAUNCHES - 1)
+        assert main_mod.should_show_jpl_tip(s) is False
+
+    def test_shown_once_enough_launches(self):
+        s = AppSettings(launch_count=main_mod.TIP_AFTER_LAUNCHES)
+        assert main_mod.should_show_jpl_tip(s) is True
+
+    def test_never_again_after_shown(self):
+        s = AppSettings(launch_count=100, jpl_tip_shown=True)
+        assert main_mod.should_show_jpl_tip(s) is False
+
+
+class TestDismissJplTip:
+    def test_closing_marks_it_and_saves(self):
+        class T:
+            settings = AppSettings(launch_count=3)
+        with patch("jptrainer.main.save_settings") as save:
+            main_mod._dismiss_jpl_tip(T)
+        assert T.settings.jpl_tip_shown is True
+        save.assert_called_once()
+        assert main_mod.should_show_jpl_tip(T.settings) is False

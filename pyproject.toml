@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jptrainer"
-version = "0.2.0"
-description = "Jazz Piano Trainer"
+version = "0.3.0"
+description = "Jazz piano trainer for your MIDI keyboard: practise modes and chords, with live chord and interval identification."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [ { name = "2CoderOK" } ]
 requires-python = ">=3.10"
-keywords = ["audio", "piano", "sampler", "jazz", "trainer"]
+keywords = ["audio", "piano", "sampler", "jazz", "trainer", "midi", "chords", "chord-identification", "intervals", "ear-training", "music-theory"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: OS Independent",

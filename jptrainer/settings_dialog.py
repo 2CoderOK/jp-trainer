@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.filedialog as fd
+from dataclasses import replace
 import tkinter.ttk as ttk
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -428,7 +429,8 @@ class SettingsDialog(tk.Toplevel):
     def _apply(self) -> None:
         selected_ports = [p for p, v in self._port_vars.items() if v.get()]
 
-        new_settings = AppSettings(
+        new_settings = replace(
+            self._orig,
             midi_ports=selected_ports,
             sampler_enabled=self._sampler_enabled.get(),
             ignore_velocity=self._ignore_vel.get(),
@@ -436,7 +438,6 @@ class SettingsDialog(tk.Toplevel):
             polyphony=max(1, min(256, self._polyphony.get())),
             samples_path=self._samples_path.get().strip(),
             octaves=max(1, min(7, self._octaves.get())),
-            debug=self._orig.debug,
         )
         save_settings(new_settings)
         self._on_apply(new_settings)

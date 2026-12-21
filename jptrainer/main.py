@@ -7,9 +7,11 @@ from typing import Dict, List, Optional
 import mido
 from pygame import mixer
 
+from .chords import ChordIdentifier, describe, load_user_chords
+from .about import JPL_TIP_URL, TIP_AFTER_LAUNCHES, AboutDialog, open_url
 from .note_display import NoteDisplay
 from piano_sampler.main import Sampler
-from .settings import AppSettings, load_settings
+from .settings import AppSettings, load_settings, save_settings
 from .theory import SCALES, Theory
 
 
@@ -39,6 +41,7 @@ class Trainer:
             self.sampler = None
 
         self.theory = Theory()
+        self.chord_id = ChordIdentifier(load_user_chords())
 
         self.notes_on: List[int] = []
         self.good_notes: List[int] = []
@@ -163,6 +166,11 @@ class Trainer:
         """
         if note.type not in ("note_on", "note_off"):
             return
+        # Many keyboards send "note on, velocity 0" instead of "note off".
+        if note.type == "note_on" and note.velocity == 0:
+            note = mido.Message(
+                "note_off", channel=note.channel, note=note.note, velocity=0
+            )
 
         note_id = int(note.note) if note.note is not None else -1
         if note.type == "note_on":
@@ -197,6 +205,8 @@ class Trainer:
             if note.note in self.notes_on:
                 self.notes_on.remove(note.note)
 
+        self.note_ui.set_chord(*describe(self.chord_id, self.notes_on))
+
 
 def _resolve_ports(settings: AppSettings) -> List[str]:
     """Return the list of MIDI port names to open.
@@ -212,8 +222,31 @@ def _resolve_ports(settings: AppSettings) -> List[str]:
     return selected
 
 
+def should_show_jpl_tip(settings: AppSettings) -> bool:
+    """The JazzPianoLab tip shows from the TIP_AFTER_LAUNCHES-th start until it's closed."""
+    return not settings.jpl_tip_shown and settings.launch_count >= TIP_AFTER_LAUNCHES
+
+
+def _show_jpl_tip(trainer: "Trainer") -> None:
+    trainer.note_ui.show_tip(
+        "Enjoying the trainer? JazzPianoLab, by the same author, adds courses, "
+        "ear training and drills.",
+        "Take a look ↗",
+        on_link=lambda: open_url(JPL_TIP_URL),
+        on_close=lambda: _dismiss_jpl_tip(trainer),
+    )
+
+
+def _dismiss_jpl_tip(trainer: "Trainer") -> None:
+    """The user closed the tip (✕): never show it again."""
+    trainer.settings.jpl_tip_shown = True
+    save_settings(trainer.settings)
+
+
 def main() -> None:
     settings = load_settings()
+    settings.launch_count += 1
+    save_settings(settings)
 
     logging.basicConfig(
         level=logging.DEBUG if settings.debug else logging.INFO,
@@ -265,6 +298,11 @@ def main() -> None:
             trainer.note_ui.window, settings, on_settings_applied
         )
     )
+    trainer.note_ui.set_open_about(lambda: AboutDialog(trainer.note_ui.window))
+
+    if should_show_jpl_tip(settings):
+        # Shown as soon as the window is laid out.
+        trainer.note_ui.window.after(300, lambda: _show_jpl_tip(trainer))
 
     # ── Open MIDI ports ───────────────────────────────────────────────────────
     active_stack: ExitStack = ExitStack()

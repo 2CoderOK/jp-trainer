@@ -6,7 +6,7 @@ import tkinter.ttk as ttk
 from pathlib import Path
 from typing import Optional
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 # ── Package-local resources ───────────────────────────────────────────────────
 _ASSET_DIR = Path(__file__).parent / "images"
@@ -45,12 +45,66 @@ from .theme import (
     FONT,
     HOVER_P,
     KB_BG,
+    KEY_OK,
+    KEY_WRONG,
     MUTED,
+    PAPER,
     SURF,
     TEXT,
 )
 
 MIN_W, MIN_H = 900, 620
+
+# Key height relative to width scaling; < 1 makes keys shorter than the source art.
+_KEY_HEIGHT_RATIO = 0.85
+
+
+def _tint(img: Image.Image, colour: str) -> Image.Image:
+    """Recolour a key highlight to *colour*, keeping its shading and transparency."""
+    rgba = img.convert("RGBA")
+    r, g, b = (int(colour[i : i + 2], 16) for i in (1, 3, 5))
+    # the most common opaque colour is the flat key; other pixels are shading
+    lum = rgba.convert("L")
+    alpha = rgba.getchannel("A")
+    counts = [0] * 256
+    for v, a in zip(lum.getdata(), alpha.getdata()):
+        if a > 200:
+            counts[v] += 1
+    base = max(range(1, 256), key=lambda v: counts[v])
+    shade = lum.point(lambda v: min(255, v * 255 // base))
+    solid = Image.new("RGB", rgba.size, (r, g, b))
+    black = Image.new("RGB", rgba.size, (0, 0, 0))
+    out = Image.composite(solid, black, shade).convert("RGBA")
+    out.putalpha(rgba.getchannel("A"))
+    return out
+
+
+def _app_icon(size: int = 256) -> Image.Image:
+    """Window icon: a C–F stretch of piano keys (4 white, C# and D# black)
+    on a violet rounded square. Drawn large, then scaled down for smooth edges."""
+    big = 512
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, big - 1, big - 1), radius=big // 5, fill=ACCENT)
+
+    left, right, top, bottom = 72, big - 72, 96, big - 88
+    gap = 12
+    white_w = (right - left) / 4
+    for i in range(4):
+        x0 = left + i * white_w + gap / 2
+        x1 = left + (i + 1) * white_w - gap / 2
+        d.rounded_rectangle((x0, top, x1, bottom), radius=22, fill="#ffffff")
+
+    black_w = white_w * 0.62
+    black_h = (bottom - top) * 0.6
+    for i in (1, 2):  # between C–D and D–E, like a real keyboard
+        cx = left + i * white_w
+        d.rounded_rectangle(
+            (cx - black_w / 2, top - 4, cx + black_w / 2, top + black_h),
+            radius=14,
+            fill=BG,
+        )
+    return img.resize((size, size), Image.LANCZOS)
 
 
 class NoteDisplay:
@@ -60,10 +114,13 @@ class NoteDisplay:
         self._btn_cb = button_callback
         self._replay_cb = button_replay_callback
         self._settings_cb = None  # set later via set_open_settings()
+        self._about_cb = None  # set later via set_open_about()
+        self._tip_frame: Optional[tk.Frame] = None
 
         # keyboard state
         self._octaves: int = 4  # visible octaves (updated by set_octaves)
         self._kb_scale_x: float = 1.0  # current horizontal scale vs original image
+        self._kb_scale_y: float = 1.0  # current vertical scale vs original image
         self._note_states: dict = {}  # note_id -> is_green
         self._scaled_images: dict = {}  # name -> ImageTk (at current scale)
         self._note_widgets: dict = {}  # note_id -> canvas item id
@@ -74,6 +131,12 @@ class NoteDisplay:
         self.window.configure(bg=BG)
         self.window.minsize(MIN_W, MIN_H)
         self.window.geometry("1280x760")
+        # several sizes so the title bar and taskbar each get a sharp one
+        icon = _app_icon(256)
+        self._icons = [
+            ImageTk.PhotoImage(icon.resize((n, n), Image.LANCZOS)) for n in (256, 64, 32, 16)
+        ]
+        self.window.iconphoto(True, *self._icons)
 
         self._setup_styles()
         self._load_images()
@@ -135,16 +198,34 @@ class NoteDisplay:
         st.map("Mode.TMenubutton", background=[("active", BORDER)])
 
         # Scrollbar (keyboard panel)
+        # slim bar: no arrow buttons, no outlines
+        st.layout(
+            "KB.Horizontal.TScrollbar",
+            [
+                (
+                    "Horizontal.Scrollbar.trough",
+                    {
+                        "sticky": "we",
+                        "children": [
+                            ("Horizontal.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})
+                        ],
+                    },
+                )
+            ],
+        )
         st.configure(
             "KB.Horizontal.TScrollbar",
-            background=SURF,
-            troughcolor=BG,
-            bordercolor=BG,
-            arrowcolor=MUTED,
+            background=BORDER,
+            troughcolor=KB_BG,
+            bordercolor=KB_BG,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+            gripcount=0,
             relief="flat",
             borderwidth=0,
+            arrowsize=8,
         )
-        st.map("KB.Horizontal.TScrollbar", background=[("active", BORDER)])
+        st.map("KB.Horizontal.TScrollbar", background=[("active", MUTED)])
 
         # Separator
         st.configure("Div.TSeparator", background=BORDER)
@@ -162,7 +243,9 @@ class NoteDisplay:
         # Keep original PIL images for rescaling later
         self._orig_images: dict = {}
         for name in IMAGE_NAMES:
-            self._orig_images[name] = Image.open(_ASSET_DIR / f"{name}.png")
+            pil = Image.open(_ASSET_DIR / f"{name}.png")
+            colour = KEY_OK if name.startswith("key_green") else KEY_WRONG
+            self._orig_images[name] = _tint(pil, colour)
 
         # Initialise Tk references at 1:1 scale
         self.keys_img = ImageTk.PhotoImage(self._keys_pil)
@@ -203,7 +286,7 @@ class NoteDisplay:
         # App title / logo
         tk.Label(
             hdr,
-            text="🎹  Jazz Piano Trainer",
+            text="Jazz Piano Trainer",
             bg=SURF,
             fg=TEXT,
             font=(FONT, 14, "bold"),
@@ -236,6 +319,15 @@ class NoteDisplay:
         self.option_var.trace_add(
             "write", lambda *_: self.option_update(self.option_var.get())
         )
+        self.option_widget["menu"].configure(
+            bg=CARD,
+            fg=TEXT,
+            activebackground=ACCENT,
+            activeforeground=BTN_TXT,
+            relief="flat",
+            bd=0,
+            font=(FONT, 10),
+        )
         self.option_widget.grid(row=0, column=4, padx=(0, 12), pady=8)
 
         # ⚙ Settings button
@@ -252,7 +344,23 @@ class NoteDisplay:
             activeforeground=ACCENT,
             command=self._open_settings,
         )
-        self._gear_btn.grid(row=0, column=5, padx=(0, 18), pady=8)
+        self._gear_btn.grid(row=0, column=5, padx=(0, 6), pady=8)
+
+        # ⓘ About button
+        self._about_btn = tk.Button(
+            hdr,
+            text="ⓘ",
+            bg=SURF,
+            fg=MUTED,
+            font=(FONT, 13),
+            relief="flat",
+            bd=0,
+            cursor="hand2",
+            activebackground=SURF,
+            activeforeground=ACCENT,
+            command=self._open_about,
+        )
+        self._about_btn.grid(row=0, column=6, padx=(0, 18), pady=8)
 
     def _build_main(self) -> None:
         main = tk.Frame(self.window, bg=BG)
@@ -271,18 +379,31 @@ class NoteDisplay:
         )
 
         self.button = ttk.Button(
-            side, text="▶  NEXT", style="Primary.TButton", command=self._btn_cb
+            side,
+            text="▶  NEXT",
+            style="Primary.TButton",
+            command=self._btn_cb,
+            takefocus=False,
         )
         self.button.grid(row=1, column=0, sticky="ew", pady=(0, 8))
 
         self.button_replay = ttk.Button(
-            side, text="↺  REPLAY", style="Secondary.TButton", command=self._replay_cb
+            side,
+            text="↺  REPLAY",
+            style="Secondary.TButton",
+            command=self._replay_cb,
+            takefocus=False,
         )
         self.button_replay.grid(row=2, column=0, sticky="ew")
 
+        # Keyboard shortcuts (only when the main window has focus, not in dialogs)
+        self.window.bind("<space>", lambda e: self._shortcut(e, self._btn_cb))
+        self.window.bind("<Return>", lambda e: self._shortcut(e, self._btn_cb))
+        self.window.bind("<KeyPress-r>", lambda e: self._shortcut(e, self._replay_cb))
+
         tk.Label(
             side,
-            text="Play notes on\nyour MIDI keyboard",
+            text="Play notes on\nyour MIDI keyboard\n\nSpace  next  ·  R  replay",
             bg=SURF,
             fg=MUTED,
             font=(FONT, 8),
@@ -333,8 +454,31 @@ class NoteDisplay:
         )
         self.q2_label.pack(anchor="nw")
 
-        self.a_label = tk.Label(ans_frame, image=self.a_img, bg=CARD, bd=0)
-        self.a_label.pack(anchor="nw", pady=(10, 0))
+        paper = tk.Frame(ans_frame, bg=PAPER, padx=10, pady=8)
+        paper.pack(anchor="nw", pady=(10, 0))
+        self.a_label = tk.Label(paper, image=self.a_img, bg=PAPER, bd=0)
+        self.a_label.pack()
+
+        # Live chord / interval readout, bottom-left of the card.
+        # Every label keeps its line even when empty, so the card doesn't jump.
+        playing = tk.Frame(card, bg=CARD)
+        playing.grid(row=2, column=0, sticky="sw", pady=(12, 0))
+        tk.Label(
+            playing, text="YOU'RE PLAYING", bg=CARD, fg=MUTED, font=(FONT, 8, "bold")
+        ).pack(anchor="w")
+        self.chord_label = tk.Label(
+            playing, text=self._CHORD_HINT, bg=CARD, fg=MUTED, font=(FONT, 20, "bold"),
+            anchor="w",
+        )
+        self.chord_label.pack(anchor="w", pady=(4, 0))
+        self.chord_notes_label = tk.Label(
+            playing, text="", bg=CARD, fg=TEXT, font=(FONT, 10), anchor="w"
+        )
+        self.chord_notes_label.pack(anchor="w")
+        self.chord_degrees_label = tk.Label(
+            playing, text="", bg=CARD, fg=MUTED, font=(FONT, 10), anchor="w"
+        )
+        self.chord_degrees_label.pack(anchor="w")
 
     def _build_keyboard(self) -> None:
         key_h = self._keys_pil.height
@@ -386,9 +530,13 @@ class NoteDisplay:
         orig_w = self._keys_pil.width
         orig_h = self._keys_pil.height
         new_w = max(1, int(orig_w * scale_x))
+        # Height follows width so keys keep piano-like proportions
+        # (about 4:1 for a white key); never taller than the source image.
+        scale_y = min(1.0, scale_x * _KEY_HEIGHT_RATIO)
+        new_h = max(40, int(orig_h * scale_y))
 
         # --- scale keyboard background image --------------------------------
-        scaled_kb = self._keys_pil.resize((new_w, orig_h), Image.LANCZOS)
+        scaled_kb = self._keys_pil.resize((new_w, new_h), Image.LANCZOS)
         self.keys_img = ImageTk.PhotoImage(scaled_kb)
 
         # --- scale note-overlay images (horizontal only) --------------------
@@ -396,6 +544,7 @@ class NoteDisplay:
         for name, pil_img in self._orig_images.items():
             ow, oh = pil_img.size
             nw = max(1, int(ow * scale_x))
+            oh = max(1, int(oh * scale_y))
             self._scaled_images[name] = ImageTk.PhotoImage(
                 pil_img.resize((nw, oh), Image.LANCZOS)
             )
@@ -404,14 +553,15 @@ class NoteDisplay:
 
         # --- update canvas geometry & content --------------------------------
         self.kb_canvas.configure(
-            height=orig_h,
-            scrollregion=(0, 0, new_w, orig_h),
+            height=new_h,
+            scrollregion=(0, 0, new_w, new_h),
         )
         self.kb_canvas.delete("all")
         self.kb_canvas.create_image(0, 0, image=self.keys_img, anchor="nw")
         self.kb_canvas.create_rectangle(0, 0, new_w, 2, fill=ACCENT, outline="")
 
         self._kb_scale_x = scale_x
+        self._kb_scale_y = scale_y
 
         # --- restore note overlays -------------------------------------------
         # iterate only integer note ids and ignore/clean stray keys
@@ -442,13 +592,15 @@ class NoteDisplay:
                 self.kb_canvas.delete(old)
             except Exception:
                 pass
-        wid = self.kb_canvas.create_image(x, self._adj_notes_y, image=img, anchor="w")
+        y = int(self._adj_notes_y * self._kb_scale_y)
+        wid = self.kb_canvas.create_image(x, y, image=img, anchor="w")
         # stash canvas item id separately
         self._note_widgets[note_id] = wid
 
     def _build_statusbar(self) -> None:
         bar = tk.Frame(self.window, bg=SURF, height=24)
         bar.grid(row=4, column=0, sticky="ew")
+        self._status_bar = bar
 
         self.status_var = tk.StringVar(value="Ready")
         tk.Label(
@@ -461,14 +613,15 @@ class NoteDisplay:
             pady=4,
         ).pack(side=tk.LEFT)
 
-        tk.Label(
+        self._credit_label = tk.Label(
             bar,
             text="Jazz Piano Trainer 2026 CoderOK",
             bg=SURF,
             fg=MUTED,
             font=(FONT, 8),
             padx=12,
-        ).pack(side=tk.RIGHT)
+        )
+        self._credit_label.pack(side=tk.RIGHT)
 
     # ── Internal callbacks ────────────────────────────────────────────────────
 
@@ -476,11 +629,60 @@ class NoteDisplay:
         if self._settings_cb:
             self._settings_cb()
 
+    _CHORD_HINT = "Play any chord"
+
+    def _shortcut(self, event, callback) -> None:
+        if event.widget.winfo_toplevel() is self.window:
+            callback()
+
+    def _open_about(self) -> None:
+        if self._about_cb:
+            self._about_cb()
+
     # ── Public API (compatible with original) ─────────────────────────────────
 
     def set_open_settings(self, callback) -> None:
         """Register the callable that opens the Settings dialog."""
         self._settings_cb = callback
+
+    def set_open_about(self, callback) -> None:
+        """Register the callable that opens the About dialog."""
+        self._about_cb = callback
+
+    def show_tip(self, text: str, link_text: str, on_link, on_close) -> None:
+        """Show a one-line dismissible tip in the middle of the status bar."""
+        if self._tip_frame is not None:
+            return
+        # Make room: the credit line comes back when the tip is closed.
+        self._credit_label.pack_forget()
+        tip = tk.Frame(self._status_bar, bg=SURF)
+        tip.pack(side=tk.LEFT, expand=True)
+
+        tk.Label(tip, text=text, bg=SURF, fg=TEXT, font=(FONT, 8)).pack(side=tk.LEFT)
+
+        link = tk.Label(
+            tip, text=link_text, bg=SURF, fg=ACCENT2, font=(FONT, 8, "underline"),
+            cursor="hand2",
+        )
+        link.pack(side=tk.LEFT, padx=(8, 6))
+        link.bind("<Button-1>", lambda _e: on_link())
+
+        def _close() -> None:
+            self.hide_tip()
+            on_close()
+
+        tk.Button(
+            tip, text="✕", bg=SURF, fg=MUTED, font=(FONT, 8), relief="flat", bd=0,
+            cursor="hand2", activebackground=SURF, activeforeground=TEXT,
+            command=_close,
+        ).pack(side=tk.LEFT)
+        self._tip_frame = tip
+
+    def hide_tip(self) -> None:
+        if self._tip_frame is not None:
+            self._tip_frame.destroy()
+            self._tip_frame = None
+            self._credit_label.pack(side=tk.RIGHT)
 
     def set_octaves(self, octaves: int) -> None:
         """Change the number of visible octaves and immediately redraw the keyboard."""
@@ -519,6 +721,16 @@ class NoteDisplay:
         self.a_label.config(image=photo)
         self.a_label.image = photo  # keep reference
         self.q2_label.config(text=txt)
+
+    def set_chord(self, name: str, notes: str) -> None:
+        """Show the chord or interval being played, with its notes and degrees."""
+        note_line, _, degree_line = notes.partition("\n")
+        if name:
+            self.chord_label.config(text=name, fg=ACCENT2)
+        else:
+            self.chord_label.config(text=self._CHORD_HINT, fg=MUTED)
+        self.chord_notes_label.config(text=note_line)
+        self.chord_degrees_label.config(text=degree_line)
 
     def set_status(self, msg: str) -> None:
         """Update the bottom status bar."""
